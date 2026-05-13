@@ -1,0 +1,646 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Platform Build Sprint — Infrastructure Roadmap</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@300;400;500;600&family=Space+Grotesk:wght@400;600;700&display=swap" />
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: #0A0E1A; }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect } = React;
+
+const projects = [
+  {
+    id: 1,
+    name: "Bifrost AI Gateway",
+    tag: "bifrost",
+    est: 3,
+    category: "AI Platform",
+    color: "#6EE7B7",
+    difficulty: 2,
+    difficultyLabel: "Easy-Med",
+    difficultyReason: "Helm chart พร้อม, standalone ไม่มี dependency หลัก — deploy ได้เลย เป็น gateway ให้ทุก service",
+    order: 1,
+    adminUI: "http://localhost:8080",
+    sourceURL: "https://artifacthub.io/packages/helm/bifrost/bifrost",
+    steps: [
+      { id: "1.1", title: "Deploy Bifrost via Helm", detail: "helm repo add bifrost https://charts.maximhq.com; กำหนด values.yaml: port 8080, replica count, resource limits; helm install bifrost, รอ pod Ready, ตรวจ logs" },
+      { id: "1.2", title: "Config AI providers & routing rules", detail: "ตั้งค่า providers: OpenAI, Anthropic, Ollama ผ่าน Dashboard UI ที่ :8080; กำหนด fallback chain, rate limit per provider, retry policy, semantic cache TTL" },
+      { id: "1.3", title: "Integrate กับ OpenClaw & Dify", detail: "เปลี่ยน OPENAI_BASE_URL / LLM base_url ใน OpenClaw และ Dify ให้ชี้ผ่าน Bifrost endpoint; ทดสอบ request routing, verify latency + provider logs ใน Bifrost dashboard" }
+    ]
+  },
+  {
+    id: 2,
+    name: "Vald Vector Search",
+    tag: "vald",
+    est: 4,
+    category: "Data Layer",
+    color: "#93C5FD",
+    difficulty: 2,
+    difficultyLabel: "Easy-Med",
+    difficultyReason: "Helm chart vdaas/vald พร้อม, standalone — ต้อง config dimension ให้ตรง embedding model ที่ใช้",
+    order: 2,
+    adminUI: null,
+    sourceURL: "https://artifacthub.io/packages/helm/vald/vald",
+    steps: [
+      { id: "2.1", title: "Deploy Vald Helm chart", detail: "helm repo add vald-helm-charts https://vald.vdaas.org/charts; helm install vald, กำหนด agent count, ngt algorithm (hnsw), replication factor, storageClass, PVC size" },
+      { id: "2.2", title: "Config index & distance metric", detail: "เลือก dimension size ให้ตรงกับ embedding model (เช่น 1536 สำหรับ text-embedding-3-small, 768 สำหรับ local model), เลือก cosine similarity, ตั้ง ef_construction" },
+      { id: "2.3", title: "Load test & tune performance", detail: "รัน benchmark insert 10k vectors ผ่าน vald-client-go หรือ gRPC; วัด QPS / P99 latency, ปรับ beam_size และ epsilon ใน search config; ตรวจ pod resource usage" },
+      { id: "2.4", title: "Integrate กับ openclaw-with-brain", detail: "ทดสอบ upsert → search → delete cycle จาก openclaw-with-brain connector; verify gRPC endpoint ที่ vald-lb-gateway:8081; ตรวจ index replication status" }
+    ]
+  },
+  {
+    id: 3,
+    name: "OpenClaw Agent",
+    tag: "openclaw",
+    est: 3.5,
+    category: "AI Agent",
+    color: "#FCA5A5",
+    difficulty: 2,
+    difficultyLabel: "Easy-Med",
+    difficultyReason: "Helm chart v1.19.1 พร้อม — ต้องมี Bifrost (#1) ก่อน เพื่อ config BIFROST_URL ใน env",
+    order: 3,
+    adminUI: null,
+    sourceURL: "https://artifacthub.io/packages/helm/openclaw/openclaw",
+    steps: [
+      { id: "3.1", title: "เตรียม Helm values & secrets", detail: "กำหนด values.yaml: BIFROST_URL, ANTHROPIC_API_KEY, model config (claude-sonnet-4-6), resource limits; สร้าง k8s Secret สำหรับ API keys" },
+      { id: "3.2", title: "Config agent tools & skills", detail: "กำหนด tool plugins (web search, code exec, file read), ตั้งค่า system prompt สำหรับ personal use case, config skill paths และ tool permissions" },
+      { id: "3.3", title: "Deploy via Helm install", detail: "helm install openclaw xrow/openclaw --values values.yaml; รอ pod Ready, ตรวจ logs, verify Service endpoint; config Ingress + TLS ถ้าต้องการ external access" },
+      { id: "3.4", title: "ทดสอบ agent flow + tune", detail: "รัน test conversations หลาย scenarios, ตรวจ tool call accuracy, ปรับ temperature / max_steps / context window; วัด response latency ผ่าน Bifrost" }
+    ]
+  },
+  {
+    id: 4,
+    name: "OpenClaw with Brain",
+    tag: "openclaw-with-brain",
+    est: 3.5,
+    category: "AI Agent",
+    color: "#FCA5A5",
+    difficulty: 3,
+    difficultyLabel: "Medium",
+    difficultyReason: "Depends on Bifrost + Vald + OpenClaw (#1, 2, 3) ต้อง done ก่อน — brain integration ต้อง tune embedding pipeline",
+    order: 4,
+    adminUI: null,
+    sourceURL: "https://artifacthub.io/packages/helm/openclaw-with-brain/openclaw-with-brain",
+    steps: [
+      { id: "4.1", title: "Config Vald connection ใน values.yaml", detail: "ตั้งค่า VALD_HOST (vald-lb-gateway), VALD_PORT (8081 gRPC), embedding model ที่ใช้ index memory, similarity threshold สำหรับ memory recall (เช่น 0.75)" },
+      { id: "4.2", title: "Deploy openclaw-with-brain chart", detail: "helm install openclaw-with-brain filipegalo/openclaw-with-brain v0.1.50; รอ pod Ready, ตรวจ logs ว่า Vald connection established, ทดสอบ /health endpoint" },
+      { id: "4.3", title: "ทดสอบ memory write → recall cycle", detail: "inject test memories ผ่าน API (upsert 50 entries), query ด้วย semantic search, verify ว่า agent recall ได้ถูกต้อง > 80% accuracy, ตรวจ hallucination rate" },
+      { id: "4.4", title: "Tune brain parameters", detail: "ปรับ memory retention policy (TTL, max entries), similarity threshold, top-k results per query; ทดสอบ long-conversation memory coherence (20+ turns)" }
+    ]
+  },
+  {
+    id: 5,
+    name: "ZenML MLOps Platform",
+    tag: "zenml",
+    est: 5,
+    category: "MLOps",
+    color: "#A5B4FC",
+    difficulty: 3,
+    difficultyLabel: "Medium",
+    difficultyReason: "Helm OCI chart มี แต่ต้อง config MySQL 8.0+ + ingress + cert-manager + ZenML Stack components",
+    order: 5,
+    adminUI: "http://localhost:8080",
+    sourceURL: "https://www.zenml.io/",
+    steps: [
+      { id: "5.1", title: "Pull Helm chart & customize values.yaml", detail: "helm pull oci://public.ecr.aws/zenml/zenml --untar; กำหนด database.url (MySQL 8.0+), ingress.host, TLS, resource limits สำหรับ zenml-server pod" },
+      { id: "5.2", title: "Deploy MySQL database", detail: "helm install mysql bitnami/mysql --set auth.database=zenml --set auth.username=zenml; สร้าง Secret สำหรับ credentials, รอ pod Ready และ database ready" },
+      { id: "5.3", title: "Deploy ZenML server", detail: "helm install zenml-server . --create-namespace -n zenml-server --values custom-values.yaml; config Ingress + cert-manager TLS, รอ pod Ready, verify /health endpoint" },
+      { id: "5.4", title: "Initial setup & client login", detail: "เปิด ZenML Dashboard URL, complete initial admin setup (set admin password), รัน zenml login <server-url> จาก local; ทดสอบ pipeline list command" },
+      { id: "5.5", title: "Config ZenML Stack components", detail: "ลงทะเบียน orchestrator (k8s), artifact store (MinIO/S3), container registry, experiment tracker (MLflow หรือ ZenML built-in), verify stack สถานะ ACTIVE" },
+      { id: "5.6", title: "Smoke test pipeline run", detail: "สร้าง sample pipeline: data ingest → preprocess → train → evaluate; รันบน k8s orchestrator, verify artifacts stored, UI แสดง run history + step logs" }
+    ]
+  },
+  {
+    id: 6,
+    name: "SurrealDB Custom Helm Chart",
+    tag: "surrealdb-helm",
+    est: 4,
+    category: "Data Layer",
+    color: "#93C5FD",
+    difficulty: 4,
+    difficultyLabel: "Hard",
+    difficultyReason: "ต้อง build custom chart จาก scratch, config TiKV HA backend, เขียน init scripts, publish to private OCI registry",
+    order: 6,
+    adminUI: "https://surrealist.app",
+    sourceURL: "https://github.com/surrealdb/helm-charts",
+    steps: [
+      { id: "6.1", title: "สร้าง Helm chart skeleton", detail: "helm create surrealdb-custom; กำหนด StatefulSet template, Service (ClusterIP + headless), Ingress, values.yaml: mode (memory/file/tikv), surreal image tag, resource limits" },
+      { id: "6.2", title: "Config TiKV backend สำหรับ HA", detail: "deploy PD + TiKV via sub-chart หรือ external; กำหนด --tikv pd-address ใน SurrealDB args; ทดสอบ multi-node write/read consistency, failover scenario" },
+      { id: "6.3", title: "เพิ่ม auth & schema init", detail: "ตั้งค่า SURREAL_USER/PASS เป็น k8s Secret; เขียน init.surql: DEFINE NAMESPACE, DEFINE DATABASE, DEFINE TABLE สำหรับ use case; mount เป็น ConfigMap + initContainer" },
+      { id: "6.4", title: "helm lint + test + package", detail: "รัน helm lint charts/surrealdb-custom; helm template --dry-run; helm test; สร้าง package: helm package charts/surrealdb-custom" },
+      { id: "6.5", title: "Publish to private OCI registry", detail: "helm push surrealdb-custom-*.tgz oci://<registry>/charts; verify ด้วย helm pull จาก registry; อัปเดต Chart.yaml version + CHANGELOG" }
+    ]
+  },
+  {
+    id: 7,
+    name: "FoundationDB k8s Operator",
+    tag: "fdb-kubernetes-operator",
+    est: 4,
+    category: "Data Layer",
+    color: "#93C5FD",
+    difficulty: 4,
+    difficultyLabel: "Hard",
+    difficultyReason: "Operator-based CRD deployment, HA redundancy config ซับซ้อน, backup feature ยังอยู่ใน active development",
+    order: 7,
+    adminUI: null,
+    sourceURL: "https://github.com/foundationdb/fdb-kubernetes-operator",
+    steps: [
+      { id: "7.1", title: "Install FDB Operator CRDs + controller", detail: "kubectl apply -f https://raw.githubusercontent.com/FoundationDB/fdb-kubernetes-operator/main/config/crd/bases/apps.foundationdb.org_foundationdbclusters.yaml; deploy operator Deployment, รอ pod Ready, verify CRDs registered" },
+      { id: "7.2", title: "Deploy FoundationDBCluster CR", detail: "สร้าง cluster spec: processCount 5, storageClass local-path, version 7.3.x, redundancyMode double; kubectl apply, watch kubectl get fdb -w จนถึง status Running" },
+      { id: "7.3", title: "Config backup to object storage", detail: "สร้าง FoundationDBBackup CR: spec.backupState Started, agentCount 2, podTemplateSpec ชี้ไป MinIO/S3 credentials; ทดสอบ backup trigger + restore cycle" },
+      { id: "7.4", title: "ทดสอบ fault tolerance & benchmark", detail: "รัน kubectl fdb status; kill 1 storage pod แล้ว watch self-heal ใน < 60s; รัน fdbcli write/read benchmark 100k ops, บันทึก throughput baseline สำหรับ comparison" }
+    ]
+  },
+  {
+    id: 8,
+    name: "Cadence Workflow Engine",
+    tag: "cadence",
+    est: 5,
+    category: "Workflow",
+    color: "#FDE68A",
+    difficulty: 4,
+    difficultyLabel: "Hard",
+    difficultyReason: "Multi-service (server + web UI + Cassandra/MySQL), ต้องเขียน Go worker skeleton, config domain registration",
+    order: 8,
+    adminUI: "http://localhost:8088",
+    sourceURL: "https://github.com/cadence-workflow/cadence",
+    steps: [
+      { id: "8.1", title: "Deploy Cadence server via Helm", detail: "helm repo add cadence-charts https://ubercadence.github.io/helm-charts/; helm install cadence กับ Cassandra backend; เปิด frontend/history/matching/worker services, รอ all pods Ready, ตรวจ cadence-frontend:7933" },
+      { id: "8.2", title: "Deploy Cadence Web UI", detail: "helm install cadence-web cadence-charts/cadence-web; config domain + ingress ชี้ port 8088, verify http://<host>:8088 เปิดได้, ทดสอบ workflow search" },
+      { id: "8.3", title: "Register domain via CLI", detail: "kubectl exec -it <frontend-pod> -- cadence --do <domain-name> domain register --rd 3 --desc 'Platform workflows'; verify ด้วย cadence domain list" },
+      { id: "8.4", title: "เขียน Go worker skeleton", detail: "สร้าง worker app (cadence-client Go SDK): register Activity (HTTP call, DB write) + Workflow (orchestrate activities); สร้าง Dockerfile, deploy k8s Deployment ชี้ frontend:7933" },
+      { id: "8.5", title: "Monitoring + alerting", detail: "เปิด Prometheus /metrics endpoint จาก cadence-frontend; import Cadence Grafana dashboard (ID: จาก cadence repo); ตั้ง alert: workflow_backlog > 100, workflow_timeout_rate > 5%" }
+    ]
+  },
+  {
+    id: 9,
+    name: "Dify LLM Platform",
+    tag: "dify-helm",
+    est: 8,
+    category: "AI Platform",
+    color: "#6EE7B7",
+    difficulty: 5,
+    difficultyLabel: "Complex",
+    difficultyReason: "8 components (api/worker/beat/sandbox/plugin-daemon/nginx), PostgreSQL + Redis + Vector DB, heavy ingress + TLS, ต้อง integrate กับ Bifrost (#1) + Vald (#2)",
+    order: 9,
+    adminUI: "http://localhost/console",
+    sourceURL: "https://github.com/BorisPolonsky/dify-helm",
+    steps: [
+      { id: "9.1", title: "เตรียม Helm repo & values.yaml", detail: "helm repo add dify-helm https://borispolonsky.github.io/dify-helm; กำหนด storageClass, ingress class, domain, resource limits สำหรับ api/worker/web/sandbox pods, ตรวจ chart version dify-0.36.0+" },
+      { id: "9.2", title: "Deploy PostgreSQL + Redis dependencies", detail: "helm install postgresql bitnami/postgresql-ha; helm install redis bitnami/redis --set sentinel.enabled=true; รอ both healthy ก่อน deploy Dify, สร้าง dify database + user" },
+      { id: "9.3", title: "Deploy Dify core (api + worker + beat)", detail: "helm install dify dify-helm/dify --values values.yaml; รอ api/worker/beat pods Ready; ตรวจ Celery beat logs: '[celery.beat] beat: Starting...' ต้องขึ้นครบ" },
+      { id: "9.4", title: "Deploy web frontend + nginx + TLS", detail: "enable ingress.enabled=true ใน values, กำหนด ingress.hosts[0].host=<domain>, ผูก TLS ผ่าน cert-manager annotation; ทดสอบ https://<domain>/console เปิดได้" },
+      { id: "9.5", title: "Connect Vector Store (Vald)", detail: "กำหนด vectorStore.type=vald, vectorStore.vald.host=vald-lb-gateway, port=8081 ใน Dify values; restart api pod, ทดสอบ document upload → embedding → search retrieval" },
+      { id: "9.6", title: "ตั้งค่า LLM Provider keys", detail: "เปิด Admin Console /console → Settings → Model Providers; ตั้งค่า OpenAI / Anthropic API key; ทดสอบ chat flow ด้วย simple prompt, verify response" },
+      { id: "9.7", title: "Config Bifrost integration", detail: "เปลี่ยน Dify OpenAI API base_url ชี้ผ่าน Bifrost gateway (http://bifrost-svc:8080); ทดสอบ request routing, verify fallback เมื่อ primary provider down, ดู logs ใน Bifrost dashboard" },
+      { id: "9.8", title: "Smoke test & monitoring", detail: "รัน E2E flow: upload PDF → chunk → embed → query → LLM answer; ตั้ง Prometheus scrape; สร้าง Grafana dashboard: request rate, latency P99, celery queue depth, error rate" }
+    ]
+  },
+  {
+    id: 10,
+    name: "HASH Knowledge Graph",
+    tag: "hash",
+    est: 8,
+    category: "Data Layer",
+    color: "#93C5FD",
+    difficulty: 5,
+    difficultyLabel: "Complex",
+    difficultyReason: "Docker Compose primary (k8s ยังไม่ official), Rust+TS codebase ซับซ้อน, 6 services (app/graph/kratos/temporal/redis/postgres), ต้อง adapt to k8s manually",
+    order: 10,
+    adminUI: "http://localhost:3000",
+    sourceURL: "https://github.com/hashintel/hash",
+    steps: [
+      { id: "10.1", title: "Clone repo & Docker Compose local test", detail: "git clone https://github.com/hashintel/hash; yarn external-services up -d (PostgreSQL, Redis, Kratos, Temporal); รัน HASH app, login ด้วย admin@example.com / password, verify graph API" },
+      { id: "10.2", title: "Adapt services to Kubernetes manifests", detail: "convert docker-compose.yml → k8s Deployments/StatefulSets สำหรับแต่ละ service (hash-app, graph, kratos, temporal); สร้าง ConfigMaps + Secrets, กำหนด resource requests/limits" },
+      { id: "10.3", title: "Deploy PostgreSQL + Redis + Kratos + Temporal", detail: "helm install postgresql bitnami/postgresql; helm install redis bitnami/redis; helm install kratos ory/kratos; helm install temporal temporalio/temporal; รอ all services healthy ก่อน deploy HASH app" },
+      { id: "10.4", title: "Deploy HASH app + Graph API", detail: "kubectl apply -f k8s/hash-app.yaml k8s/graph.yaml; config env vars ชี้ไป dependencies (DB_URL, REDIS_URL, KRATOS_URL, TEMPORAL_ADDR); รอ pods Ready, ทดสอบ /health" },
+      { id: "10.5", title: "ออกแบบ Entity Types & ontology", detail: "กำหนด entity types สำหรับ use case (Person, Document, Concept, Task, Project); สร้างผ่าน HASH UI :3000 → Types หรือ Graph REST API; define properties และ relationships" },
+      { id: "10.6", title: "Ingest ข้อมูลเริ่มต้น", detail: "เขียน import script (TypeScript/Python) อ่านข้อมูลจาก existing sources → POST to HASH Graph API; ทดสอบ graph traversal query, verify entity relationships ถูกต้อง" },
+      { id: "10.7", title: "Integrate กับ Dify / OpenClaw (RAG)", detail: "เขียน HASH Graph API connector สำหรับ Dify Knowledge หรือ OpenClaw tool; ทดสอบ query → graph context → LLM response chain; verify context quality กับ test questions" },
+      { id: "10.8", title: "Smoke test + monitoring", detail: "รัน E2E: create entity → traverse → query via AI; ตั้ง Prometheus scrape สำหรับ graph API; สร้าง Grafana dashboard: query latency, entity count growth, ingestion rate" }
+    ]
+  }
+];
+
+const categoryColors = {
+  "AI Platform": "#6EE7B7",
+  "AI Agent": "#FCA5A5",
+  "MLOps": "#A5B4FC",
+  "Data Layer": "#93C5FD",
+  "Workflow": "#FDE68A",
+  "Ops": "#D1FAE5",
+};
+
+const totalEst = projects.reduce((s, p) => s + p.est, 0);
+const totalSteps = projects.reduce((acc, p) => acc + p.steps.length, 0);
+
+const STORAGE_KEY_COMPLETED = "pm:completed";
+const STORAGE_KEY_PINNED = "pm:pinned";
+
+const storage = {
+  get(key) {
+    try { const v = localStorage.getItem(key); return v ? { value: v } : null; } catch { return null; }
+  },
+  set(key, val) {
+    try { localStorage.setItem(key, val); } catch {}
+  }
+};
+
+function InfraRoadmap() {
+  const [selected, setSelected] = useState(null);
+  const [completed, setCompleted] = useState({});
+  const [filter, setFilter] = useState("All");
+  const [tab, setTab] = useState("roadmap");
+  const [pinned, setPinned] = useState([]);
+  const [storageReady, setStorageReady] = useState(false);
+
+  useEffect(() => {
+    try {
+      const c = storage.get(STORAGE_KEY_COMPLETED);
+      if (c) setCompleted(JSON.parse(c.value));
+      const p = storage.get(STORAGE_KEY_PINNED);
+      if (p) setPinned(JSON.parse(p.value));
+    } catch (_) {}
+    setStorageReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (!storageReady) return;
+    storage.set(STORAGE_KEY_COMPLETED, JSON.stringify(completed));
+  }, [completed, storageReady]);
+
+  useEffect(() => {
+    if (!storageReady) return;
+    storage.set(STORAGE_KEY_PINNED, JSON.stringify(pinned));
+  }, [pinned, storageReady]);
+
+  const categories = ["All", ...Object.keys(categoryColors)];
+  const filtered = filter === "All" ? projects : projects.filter(p => p.category === filter);
+
+  const toggleStep = (projId, stepId) => {
+    const key = `${projId}-${stepId}`;
+    setCompleted(prev => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const togglePin = (projId) => {
+    setPinned(prev => prev.includes(projId) ? prev.filter(x => x !== projId) : [...prev, projId]);
+  };
+
+  const projectProgress = (proj) => {
+    const done = proj.steps.filter(s => completed[`${proj.id}-${s.id}`]).length;
+    return proj.steps.length === 0 ? 0 : Math.round((done / proj.steps.length) * 100);
+  };
+
+  const projectDoneHrs = (proj) => {
+    const donePct = projectProgress(proj) / 100;
+    return (proj.est * donePct).toFixed(1);
+  };
+
+  const totalDone = projects.reduce((acc, p) =>
+    acc + p.steps.filter(s => completed[`${p.id}-${s.id}`]).length, 0);
+  const overallPct = totalSteps === 0 ? 0 : Math.round((totalDone / totalSteps) * 100);
+  const totalDoneHrs = projects.reduce((acc, p) => acc + parseFloat(projectDoneHrs(p)), 0);
+
+  const pinnedProjects = projects.filter(p => pinned.includes(p.id));
+  const todayHrs = pinnedProjects.reduce((s, p) => s + p.est, 0);
+  const todayDoneHrs = pinnedProjects.reduce((acc, p) => acc + parseFloat(projectDoneHrs(p)), 0);
+
+  const sel = selected !== null ? projects.find(p => p.id === selected) : null;
+
+  const diffBg = ["","#22543D","#1e3a5f","#713f12","#7c2d12","#450a0a"];
+  const diffColor = ["","#6EE7B7","#93C5FD","#FDE68A","#FCA5A5","#FC8181"];
+  const diffLabel = ["","⬜ Easy","🟦 Easy-Med","🟨 Medium","🟧 Hard","🟥 Complex"];
+
+  return (
+    <div style={{ fontFamily: "'IBM Plex Mono','Courier New',monospace", background: "#0A0E1A", minHeight: "100vh", color: "#E2E8F0" }}>
+      <style>{`
+        *{box-sizing:border-box}
+        ::-webkit-scrollbar{width:6px}
+        ::-webkit-scrollbar-track{background:#0A0E1A}
+        ::-webkit-scrollbar-thumb{background:#2D3748;border-radius:3px}
+        .proj-card{transition:all .18s ease;cursor:pointer;border:1px solid #1E2A3A}
+        .proj-card:hover{border-color:#4A5568;transform:translateY(-2px);background:#141C2E!important}
+        .proj-card.active{border-color:#6EE7B7!important;background:#0F1F2F!important}
+        .step-row{transition:background .12s;border-radius:4px;cursor:pointer}
+        .step-row:hover{background:rgba(110,231,183,.06)}
+        .filter-btn{transition:all .15s;cursor:pointer;border:1px solid #2D3748;background:transparent;color:#94A3B8;padding:5px 12px;border-radius:3px;font-family:inherit;font-size:11px}
+        .filter-btn:hover{border-color:#4A5568;color:#E2E8F0}
+        .filter-btn.active{border-color:#6EE7B7;color:#6EE7B7;background:rgba(110,231,183,.08)}
+        .tab-btn{transition:all .15s;cursor:pointer;border:none;background:transparent;color:#64748B;padding:8px 16px;font-family:inherit;font-size:12px;border-bottom:2px solid transparent}
+        .tab-btn.active{color:#6EE7B7;border-bottom-color:#6EE7B7}
+        .progress-bar-bg{background:#1A2535;border-radius:2px;overflow:hidden}
+        .progress-bar-fill{height:100%;border-radius:2px;transition:width .4s ease}
+        .check-box{width:16px;height:16px;border-radius:3px;border:1.5px solid #4A5568;cursor:pointer;flex-shrink:0;display:flex;align-items:center;justify-content:center;transition:all .15s}
+        .check-box:hover{border-color:#6EE7B7}
+        .check-box.done{background:#6EE7B7;border-color:#6EE7B7}
+        .pin-btn{background:transparent;border:1px solid #2D3748;color:#4A5568;cursor:pointer;border-radius:3px;padding:2px 6px;font-size:11px;transition:all .15s;font-family:inherit}
+        .pin-btn.pinned{border-color:#FDE68A;color:#FDE68A;background:rgba(253,230,138,.08)}
+        .pin-btn:hover{border-color:#4A5568;color:#E2E8F0}
+        .action-btn{cursor:pointer;border-radius:4px;padding:6px 14px;font-size:11px;font-family:inherit;transition:all .15s}
+      `}</style>
+
+      {/* Header */}
+      <div style={{ padding:"28px 28px 0", borderBottom:"1px solid #1A2535" }}>
+        <div style={{ display:"flex", alignItems:"flex-end", justifyContent:"space-between", flexWrap:"wrap", gap:12 }}>
+          <div>
+            <div style={{ fontSize:11, color:"#4A90A4", letterSpacing:"0.15em", marginBottom:6 }}>INFRASTRUCTURE ROADMAP</div>
+            <div style={{ fontFamily:"'Space Grotesk',sans-serif", fontSize:22, fontWeight:700, color:"#F8FAFC" }}>
+              Platform Build Sprint
+            </div>
+            <div style={{ fontSize:11, color:"#64748B", marginTop:4 }}>
+              {projects.length} projects · {totalEst}h estimated · {totalSteps} steps total
+            </div>
+          </div>
+          <div style={{ textAlign:"right" }}>
+            <div style={{ fontSize:11, color:"#64748B", marginBottom:6 }}>OVERALL PROGRESS</div>
+            <div style={{ fontFamily:"'Space Grotesk',sans-serif", fontSize:28, fontWeight:700, color:"#6EE7B7" }}>{overallPct}%</div>
+            <div style={{ fontSize:11, color:"#4A5568" }}>{totalDoneHrs.toFixed(1)} / {totalEst}h done</div>
+          </div>
+        </div>
+        <div style={{ marginTop:16 }}>
+          <div className="progress-bar-bg" style={{ height:3 }}>
+            <div className="progress-bar-fill" style={{ width:`${overallPct}%`, background:"linear-gradient(90deg,#6EE7B7,#93C5FD)" }} />
+          </div>
+        </div>
+        <div style={{ display:"flex", marginTop:12, gap:0 }}>
+          <button className={`tab-btn ${tab==="roadmap"?"active":""}`} onClick={()=>setTab("roadmap")}>Roadmap</button>
+          <button className={`tab-btn ${tab==="today"?"active":""}`} onClick={()=>setTab("today")}>
+            Daily Focus {pinned.length > 0 && `(${pinned.length})`}
+          </button>
+        </div>
+      </div>
+
+      {/* TAB: ROADMAP */}
+      {tab === "roadmap" && (
+        <>
+          <div style={{ padding:"12px 28px 0" }}>
+            <div style={{ display:"flex", gap:6, flexWrap:"wrap" }}>
+              {categories.map(c => (
+                <button key={c} className={`filter-btn ${filter===c?"active":""}`}
+                  onClick={() => { setFilter(c); setSelected(null); }}>
+                  {c}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div style={{ display:"flex", height:"calc(100vh - 205px)", overflow:"hidden" }}>
+            {/* Project list */}
+            <div style={{ width: sel ? "380px" : "100%", flexShrink:0, overflowY:"auto", padding:"14px", transition:"width .3s" }}>
+              <div style={{ display:"grid", gridTemplateColumns: sel ? "1fr" : "repeat(auto-fill,minmax(300px,1fr))", gap:10 }}>
+                {filtered.map((proj) => {
+                  const pct = projectProgress(proj);
+                  const isActive = selected === proj.id;
+                  const isPinned = pinned.includes(proj.id);
+                  return (
+                    <div key={proj.id} className={`proj-card ${isActive?"active":""}`}
+                      style={{ background:"#0D1422", borderRadius:8, padding:"14px 16px" }}
+                      onClick={() => setSelected(isActive ? null : proj.id)}>
+                      <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", gap:8 }}>
+                        <div style={{ flex:1, minWidth:0 }}>
+                          <div style={{ display:"flex", alignItems:"center", gap:6, marginBottom:5, flexWrap:"wrap" }}>
+                            <span style={{
+                              fontSize:9, fontWeight:600, letterSpacing:"0.1em",
+                              background: categoryColors[proj.category]+"22",
+                              color: categoryColors[proj.category],
+                              padding:"2px 7px", borderRadius:3, whiteSpace:"nowrap"
+                            }}>{proj.category}</span>
+                            <span style={{ fontSize:9, color:"#4A5568" }}>{proj.tag}</span>
+                          </div>
+                          <div style={{ fontFamily:"'Space Grotesk',sans-serif", fontWeight:600, fontSize:13, color:"#F1F5F9", lineHeight:1.3 }}>
+                            {proj.name}
+                          </div>
+                          <div style={{ display:"flex", gap:6, marginTop:5, alignItems:"center", flexWrap:"wrap" }}>
+                            <span style={{
+                              fontSize:9, padding:"1px 6px", borderRadius:2, fontWeight:600,
+                              background: diffBg[proj.difficulty]+"88",
+                              color: diffColor[proj.difficulty],
+                            }}>
+                              {diffLabel[proj.difficulty]} · #{proj.order}
+                            </span>
+                            {proj.adminUI && (
+                              <span style={{ fontSize:9, color:"#4A90A4" }}>Admin UI ↗</span>
+                            )}
+                          </div>
+                        </div>
+                        <div style={{ display:"flex", flexDirection:"column", alignItems:"flex-end", gap:4, flexShrink:0 }}>
+                          <div style={{ fontSize:16, fontWeight:600, color: pct===100?"#6EE7B7":"#E2E8F0" }}>{pct}%</div>
+                          <div style={{ fontSize:10, color:"#4A5568" }}>{proj.est}h</div>
+                          <button className={`pin-btn ${isPinned?"pinned":""}`}
+                            onClick={(e) => { e.stopPropagation(); togglePin(proj.id); }}>
+                            {isPinned ? "📌 today" : "pin"}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="progress-bar-bg" style={{ height:2, marginTop:10 }}>
+                        <div className="progress-bar-fill" style={{ width:`${pct}%`, background: categoryColors[proj.category] }} />
+                      </div>
+                      <div style={{ marginTop:8, fontSize:10, color:"#4A5568" }}>
+                        {proj.steps.filter(s => completed[`${proj.id}-${s.id}`]).length}/{proj.steps.length} steps
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Detail panel */}
+            {sel && (
+              <div style={{ flex:1, overflowY:"auto", padding:"20px 24px", borderLeft:"1px solid #1A2535", background:"#0B1220" }}>
+                <div style={{ display:"flex", alignItems:"flex-start", justifyContent:"space-between", marginBottom:20 }}>
+                  <div style={{ flex:1, paddingRight:12 }}>
+                    <div style={{ fontSize:10, color:"#4A90A4", letterSpacing:"0.12em", marginBottom:6 }}>
+                      {sel.category} · {sel.tag}
+                    </div>
+                    <div style={{ fontFamily:"'Space Grotesk',sans-serif", fontSize:18, fontWeight:700, color:"#F8FAFC", lineHeight:1.3 }}>
+                      {sel.name}
+                    </div>
+                    <div style={{ marginTop:6, display:"flex", gap:12, fontSize:11, color:"#64748B", flexWrap:"wrap" }}>
+                      <span>⏱ {sel.est}h estimated</span>
+                      <span>📋 {sel.steps.length} steps</span>
+                      <span style={{ color:"#6EE7B7" }}>✓ {projectProgress(sel)}% complete</span>
+                      <span style={{ color: diffColor[sel.difficulty] }}>{diffLabel[sel.difficulty]}</span>
+                      {sel.adminUI && (
+                        <a href={sel.adminUI} target="_blank" rel="noopener noreferrer"
+                          style={{ color:"#4A90A4", fontSize:11 }} onClick={e=>e.stopPropagation()}>
+                          Admin UI ↗
+                        </a>
+                      )}
+                    </div>
+                    {sel.difficultyReason && (
+                      <div style={{ marginTop:6, fontSize:11, color:"#4A5568", fontStyle:"italic" }}>
+                        💡 {sel.difficultyReason}
+                      </div>
+                    )}
+                  </div>
+                  <button onClick={() => setSelected(null)} style={{
+                    background:"transparent", border:"1px solid #2D3748",
+                    color:"#64748B", cursor:"pointer", borderRadius:4,
+                    padding:"4px 10px", fontSize:12, fontFamily:"inherit", flexShrink:0
+                  }}>✕</button>
+                </div>
+
+                <div style={{ display:"flex", flexDirection:"column", gap:2 }}>
+                  {sel.steps.map((step) => {
+                    const key = `${sel.id}-${step.id}`;
+                    const done = !!completed[key];
+                    return (
+                      <div key={step.id} className="step-row"
+                        style={{ padding:"12px 10px", borderBottom:"1px solid #111827" }}
+                        onClick={() => toggleStep(sel.id, step.id)}>
+                        <div style={{ display:"flex", gap:12, alignItems:"flex-start" }}>
+                          <div className={`check-box ${done?"done":""}`} style={{ marginTop:2 }}>
+                            {done && <span style={{ fontSize:10, color:"#0A0E1A", fontWeight:700 }}>✓</span>}
+                          </div>
+                          <div style={{ flex:1 }}>
+                            <div style={{ display:"flex", gap:8, alignItems:"center", marginBottom:5 }}>
+                              <span style={{ fontSize:10, color:"#4A5568", fontWeight:600 }}>{step.id}</span>
+                              <span style={{
+                                fontFamily:"'Space Grotesk',sans-serif",
+                                fontWeight:600, fontSize:13,
+                                color: done?"#4A5568":"#E2E8F0",
+                                textDecoration: done?"line-through":"none",
+                              }}>{step.title}</span>
+                            </div>
+                            <div style={{ fontSize:11, color: done?"#374151":"#64748B", lineHeight:1.7, fontFamily:"'IBM Plex Mono',monospace" }}>
+                              {step.detail}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div style={{ marginTop:16, display:"flex", gap:10 }}>
+                  <button className="action-btn"
+                    style={{ background:"rgba(110,231,183,.1)", border:"1px solid #6EE7B7", color:"#6EE7B7" }}
+                    onClick={() => {
+                      const updates = {};
+                      sel.steps.forEach(s => { updates[`${sel.id}-${s.id}`] = true; });
+                      setCompleted(prev => ({ ...prev, ...updates }));
+                    }}>Mark all done</button>
+                  <button className="action-btn"
+                    style={{ background:"transparent", border:"1px solid #2D3748", color:"#64748B" }}
+                    onClick={() => {
+                      const updates = {};
+                      sel.steps.forEach(s => { updates[`${sel.id}-${s.id}`] = false; });
+                      setCompleted(prev => ({ ...prev, ...updates }));
+                    }}>Reset</button>
+                  {sel.sourceURL && (
+                    <a href={sel.sourceURL} target="_blank" rel="noopener noreferrer"
+                      style={{ marginLeft:"auto", fontSize:11, color:"#4A90A4", display:"flex", alignItems:"center", textDecoration:"none" }}>
+                      Source ↗
+                    </a>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </>
+      )}
+
+      {/* TAB: DAILY FOCUS */}
+      {tab === "today" && (
+        <div style={{ padding:"20px 28px", overflowY:"auto", maxHeight:"calc(100vh - 185px)" }}>
+          <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between", marginBottom:20 }}>
+            <div>
+              <div style={{ fontFamily:"'Space Grotesk',sans-serif", fontSize:16, fontWeight:700, color:"#F8FAFC" }}>Today's Focus</div>
+              <div style={{ fontSize:11, color:"#64748B", marginTop:4 }}>
+                {todayDoneHrs.toFixed(1)} / {todayHrs}h planned today
+              </div>
+            </div>
+            {pinnedProjects.length > 0 && (
+              <div style={{ fontFamily:"'Space Grotesk',sans-serif", fontSize:22, fontWeight:700, color: todayHrs>0?"#6EE7B7":"#4A5568" }}>
+                {todayHrs > 0 ? Math.round((todayDoneHrs / todayHrs) * 100) : 0}%
+              </div>
+            )}
+          </div>
+
+          {pinnedProjects.length === 0 ? (
+            <div style={{ textAlign:"center", padding:"60px 0", color:"#4A5568", fontSize:13 }}>
+              ยังไม่ได้ pin project ไว้สำหรับวันนี้<br />
+              <span style={{ fontSize:11 }}>ไปที่ Roadmap tab แล้วกด "pin" ที่ project card ที่ต้องการทำวันนี้</span>
+            </div>
+          ) : (
+            <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
+              {pinnedProjects.map(proj => {
+                const pct = projectProgress(proj);
+                return (
+                  <div key={proj.id} style={{ background:"#0D1422", borderRadius:8, border:"1px solid #1E2A3A", overflow:"hidden" }}>
+                    <div style={{ padding:"14px 16px", display:"flex", alignItems:"center", justifyContent:"space-between", borderBottom:"1px solid #1A2535", flexWrap:"wrap", gap:8 }}>
+                      <div>
+                        <span style={{
+                          fontSize:9, fontWeight:600,
+                          background: categoryColors[proj.category]+"22",
+                          color: categoryColors[proj.category],
+                          padding:"2px 7px", borderRadius:3, marginRight:8
+                        }}>{proj.category}</span>
+                        <span style={{ fontFamily:"'Space Grotesk',sans-serif", fontWeight:600, fontSize:14, color:"#F1F5F9" }}>
+                          {proj.name}
+                        </span>
+                      </div>
+                      <div style={{ display:"flex", alignItems:"center", gap:10 }}>
+                        <span style={{ fontSize:13, fontWeight:600, color: pct===100?"#6EE7B7":"#E2E8F0" }}>{pct}%</span>
+                        <span style={{ fontSize:11, color:"#4A5568" }}>{proj.est}h</span>
+                        <button className="pin-btn pinned" onClick={() => togglePin(proj.id)}>unpin</button>
+                      </div>
+                    </div>
+                    <div style={{ display:"flex", flexDirection:"column" }}>
+                      {proj.steps.map(step => {
+                        const key = `${proj.id}-${step.id}`;
+                        const done = !!completed[key];
+                        return (
+                          <div key={step.id} className="step-row"
+                            style={{ padding:"10px 16px", borderBottom:"1px solid #111827", display:"flex", gap:12, alignItems:"center" }}
+                            onClick={() => toggleStep(proj.id, step.id)}>
+                            <div className={`check-box ${done?"done":""}`}>
+                              {done && <span style={{ fontSize:10, color:"#0A0E1A", fontWeight:700 }}>✓</span>}
+                            </div>
+                            <div style={{ flex:1 }}>
+                              <span style={{ fontSize:10, color:"#4A5568", marginRight:8 }}>{step.id}</span>
+                              <span style={{
+                                fontFamily:"'Space Grotesk',sans-serif", fontSize:12, fontWeight:600,
+                                color: done?"#4A5568":"#E2E8F0",
+                                textDecoration: done?"line-through":"none"
+                              }}>{step.title}</span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <div style={{ marginTop:20 }}>
+            <button className="action-btn"
+              style={{ background:"transparent", border:"1px solid #2D3748", color:"#64748B" }}
+              onClick={() => setTab("roadmap")}>
+              + เพิ่ม project จาก Roadmap
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const root = ReactDOM.createRoot(document.getElementById('root'));
+root.render(<InfraRoadmap />);
+</script>
+</body>
+</html>
